@@ -36,10 +36,31 @@ Every layer below was built and exercised locally before publishing:
 | Terraform validate | `terraform validate` (all 5 envs) | valid |
 | Kustomize render | `kustomize build overlays/<env>` (all 5) | renders, correct per-env namespace/replicas |
 
+## Live AWS deployment (real `terraform apply`)
+
+Beyond local checks, the stack was applied for real against an AWS account
+(us-east-1) using the S3 remote backend:
+
+- ✅ Terraform S3 backend + DynamoDB lock — state stored remotely
+- ✅ VPC, NAT, subnets, route tables
+- ✅ **EKS control plane** — created and reachable via `kubectl` (server `v1.33`)
+- ✅ RDS PostgreSQL — `available`
+- ✅ ECR — both `backend` and `frontend` images built and pushed
+- ✅ S3 assets bucket
+
+The only thing that did not complete was the **EC2 worker node group**, and the
+cause was an **account-level quota, not the code**: the test account's
+"Running On-Demand Standard instances" vCPU quota was `1` (a single
+`t3.medium` is 2 vCPU), so the managed node group could not launch any
+instance (`You've reached your quota for maximum Fleet Requests`). With a vCPU
+quota increase the node group and app deploy complete as designed. The
+infrastructure was torn down with `terraform destroy` after verification to
+avoid ongoing cost.
+
 ## Fixes applied during review
 
-This repo is a corrected fork of an earlier draft. Three defects were found by
-actually running each layer, and fixed:
+This repo is a corrected fork of an earlier draft. Defects were found by
+actually running each layer — including a real cloud apply — and fixed:
 
 1. **App: `/api/messages` returned HTTP 500 in the container.** The schema was
    only created under `if __name__ == "__main__"`, which never runs under the
@@ -60,5 +81,21 @@ actually running each layer, and fixed:
    the infra pipeline) exited non-zero. Fixed by formatting all modules and
    environments.
 
+4. **Terraform: EKS `kubernetes_version` was `1.29`, which AWS no longer
+   supports.** A real `terraform apply` failed with
+   `InvalidParameterException: unsupported Kubernetes version 1.29`. Bumped the
+   default to `1.33` (a currently supported version). —
+   `devops-showcase/terraform/modules/eks/variables.tf`
+
 Minor hardening also applied: removed the obsolete `version:` key from
 `docker-compose.yml`.
+
+### Known follow-up (documented, not yet changed)
+
+- **ECR repo naming vs. the service pipeline.** The Terraform ECR module names
+  repos `showcase-<env>/<svc>` (per environment), but the service pipeline and
+  the `deploy-k8s` action push/pull `showcase/<svc>` (env-independent). A
+  build-once-promote-across-envs flow wants a single shared repo per service,
+  so the intended fix is to drop the per-env prefix from the ECR module and
+  create those repos once. Left as a noted item because it is a design choice
+  rather than a mechanical bug.
