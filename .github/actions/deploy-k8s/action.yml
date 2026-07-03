@@ -1,0 +1,40 @@
+name: Deploy showcase app to EKS
+description: Configures AWS creds, points kustomize at the ECR images, and applies the overlay for one environment.
+
+inputs:
+  environment:
+    required: true
+    description: dev | test | perf | staging | production
+  image-tag:
+    required: true
+  ecr-registry:
+    required: true
+  aws-role-arn:
+    required: true
+  aws-region:
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ inputs.aws-role-arn }}
+        aws-region: ${{ inputs.aws-region }}
+
+    - name: Update kubeconfig
+      shell: bash
+      run: aws eks update-kubeconfig --name showcase-${{ inputs.environment }}-eks --region ${{ inputs.aws-region }}
+
+    - name: Set image tags and apply overlay
+      shell: bash
+      working-directory: devops-showcase/k8s/overlays/${{ inputs.environment }}
+      run: |
+        curl -sSLo kustomize.tar.gz https://github.com/kubernetes-sigs/kustomize/releases/latest/download/kustomize_v5.4.3_linux_amd64.tar.gz
+        tar xzf kustomize.tar.gz
+        ./kustomize edit set image \
+          backend=${{ inputs.ecr-registry }}/showcase/backend:${{ inputs.image-tag }} \
+          frontend=${{ inputs.ecr-registry }}/showcase/frontend:${{ inputs.image-tag }}
+        ./kustomize build . | kubectl apply -f -
+        kubectl -n showcase-${{ inputs.environment }} rollout status deployment/backend --timeout=180s
+        kubectl -n showcase-${{ inputs.environment }} rollout status deployment/frontend --timeout=180s

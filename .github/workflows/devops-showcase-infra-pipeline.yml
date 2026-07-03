@@ -1,0 +1,96 @@
+name: Infra Pipeline
+
+on:
+  pull_request:
+    paths:
+      - "devops-showcase/terraform/**"
+  push:
+    branches: [main]
+    paths:
+      - "devops-showcase/terraform/**"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Environment to plan/apply"
+        type: choice
+        default: dev
+        options: [dev, test, perf, staging, production]
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+env:
+  TF_VERSION: "1.7.5"
+  AWS_REGION: us-east-1
+
+jobs:
+  fmt-validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - run: terraform fmt -check -recursive devops-showcase/terraform
+      - name: Validate every environment
+        run: |
+          for env in dev test perf staging production; do
+            terraform -chdir=devops-showcase/terraform/environments/$env init -backend=false
+            terraform -chdir=devops-showcase/terraform/environments/$env validate
+          done
+
+  plan:
+    needs: fmt-validate
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        environment: [dev, test, perf, staging, production]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Terraform plan
+        working-directory: devops-showcase/terraform/environments/${{ matrix.environment }}
+        # terraform.tfvars is never committed (see .gitignore); the example file
+        # only carries non-secret defaults, and db_password is injected via
+        # TF_VAR_db_password from the repo/environment secret below.
+        run: |
+          cp terraform.tfvars.example terraform.tfvars
+          terraform init
+          terraform plan -var-file=terraform.tfvars -out=tfplan
+        env:
+          TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
+
+  apply:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      matrix:
+        environment: [dev, test, perf, staging, production]
+    environment: ${{ matrix.environment }} # staging/production environments should require reviewer approval
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_TERRAFORM_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Terraform apply
+        working-directory: devops-showcase/terraform/environments/${{ matrix.environment }}
+        run: |
+          cp terraform.tfvars.example terraform.tfvars
+          terraform init
+          terraform apply -auto-approve -var-file=terraform.tfvars
+        env:
+          TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}

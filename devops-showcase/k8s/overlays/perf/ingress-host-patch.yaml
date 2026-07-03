@@ -1,0 +1,29 @@
+# NOTE: spec.rules and spec.tls are atomic lists in the Ingress schema (no
+# merge key), so each overlay must restate the full list, not just the host.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: showcase
+spec:
+  tls:
+    - hosts:
+        - perf.showcase.example.com
+      secretName: showcase-perf-tls
+  rules:
+    - host: perf.showcase.example.com
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: backend
+                port:
+                  number: 5000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  number: 8080
