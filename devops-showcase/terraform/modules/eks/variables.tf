@@ -4,7 +4,7 @@ variable "name_prefix" {
 
 variable "kubernetes_version" {
   type    = string
-  default = "1.29"
+  default = "1.33"
 }
 
 variable "private_subnet_ids" {
